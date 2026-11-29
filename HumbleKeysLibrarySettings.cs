@@ -70,6 +70,11 @@ namespace HumbleKeys
             ["origin"] = new KeyInfo { Name = "EA", SourceName = "EA app" },
             ["origin_keyless"] = new KeyInfo { Name = "EA keyless", SourceName = "EA app" },
             ["steam"] = new KeyInfo { Name = "Steam", SourceName = "Steam" },
+            ["epic"] = new KeyInfo { Name = "Epic", SourceName = "Epic" },
+            ["blizzard_keyless"] = new KeyInfo { Name = "Battle.net", SourceName = "Battle.net" },
+            ["blizzard"] = new KeyInfo { Name = "Battle.net", SourceName = "Battle.net" },
+            ["epic_keyless"] = new KeyInfo { Name = "Epic keyless", SourceName = "Epic" },
+            ["uplay"] = new KeyInfo { Name = "Ubisoft", SourceName = "Ubisoft Connect" },
         };
 
         [DontSerialize]
@@ -173,7 +178,7 @@ namespace HumbleKeys
         {
             try
             {
-                using (var view = plugin.PlayniteApi.WebViews.CreateView(490, 670))
+                using (var view = plugin.PlayniteApi.WebViews.CreateView(640, 820))
                 {
                     var api = new HumbleKeysAccountClient(view);
                     api.Login();
