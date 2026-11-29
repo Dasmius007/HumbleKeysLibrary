@@ -64,6 +64,7 @@
     <Compile Include="Services\HumbleKeysAccountClient.cs" />
     <Compile Include="Services\HumbleKeysAccountClientSettings.cs" />
     <Compile Include="Services\IHumbleKeysAccountClientSettings.cs" />
+    <Compile Include="Services\HumbleLibraryParser.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="app.config" />
