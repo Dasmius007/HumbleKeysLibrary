@@ -30,6 +30,13 @@ namespace HumbleKeys
         Delete,     // 1
     }
 
+    public enum GiftedKeyMethodology
+    {
+        Tag,        // 0
+        Hide,       // 1
+        Delete,     // 2
+    }
+
     public class KeyInfo
     {
         public string Name { get; set; }        // Description used anywhere else needed, other than for Playnite's "Source" field
@@ -51,6 +58,7 @@ namespace HumbleKeys
         public bool ImportChoiceKeys { get; set; } = false;
         public int TagWithBundleName { get; set; } = (int)TagMethodology.None;
         public int UnredeemableKeyHandling { get; set; } = (int)UnredeemableMethodology.Tag;
+        public int GiftedKeyHandling { get; set; } = (int)GiftedKeyMethodology.Tag;
         public bool CacheEnabled { get; set; } = false;
 
         [Obsolete("Deprecated, scheduled for deletion: Use TagWithBundleName instead")]

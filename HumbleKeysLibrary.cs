@@ -294,6 +294,24 @@ namespace HumbleKeys
 
                             // A gifted key isn't yours any more: update an entry that already exists, never add one.
                             if (tpkd.is_gifted && alreadyImported == null) continue;
+                            // An existing entry for a key that was gifted follows "Gifted key handling": Tag (default)
+                            // keeps it with the "Key: Gifted" tag, Hide also hides it, Delete removes it.
+                            if (tpkd.is_gifted)
+                            {
+                                var giftedMethod = (GiftedKeyMethodology)Settings.GiftedKeyHandling;
+                                if (giftedMethod == GiftedKeyMethodology.Delete)
+                                {
+                                    if (PlayniteApi.Database.Games.Remove(alreadyImported))
+                                    {
+                                        removedGames.Add(alreadyImported);
+                                    }
+                                    continue;
+                                }
+                                if (giftedMethod == GiftedKeyMethodology.Hide && HideGame(alreadyImported))
+                                {
+                                    PlayniteApi.Database.Games.Update(alreadyImported);
+                                }
+                            }
 
                             if (alreadyImported == null)
                             {
@@ -699,6 +717,13 @@ namespace HumbleKeys
         }
         private static bool IsKeyNull(Order.TpkdDict.Tpk t) => t?.redeemed_key_val == null;
         private static bool IsKeyPresent(Order.TpkdDict.Tpk t) => !IsKeyNull(t);
+        /// <summary>Hides a game; returns true if it wasn't hidden yet. Never un-hides, so a game the user hid stays hidden.</summary>
+        private static bool HideGame(Game game)
+        {
+            if (game == null || game.Hidden) return false;
+            game.Hidden = true;
+            return true;
+        }
         private static string GetOrderRedemptionTagState(Order.TpkdDict.Tpk t)
         {
             if (t.is_gifted) return GIFTED_STR;
