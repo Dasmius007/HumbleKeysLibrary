@@ -260,6 +260,14 @@ namespace HumbleKeys
 
                                         break;
                                     }
+                                    case UnredeemableMethodology.Hide:
+                                    {
+                                        game.TagIds.Remove(unredeemedTag.Id);
+                                        if (!game.TagIds.Contains(unredeemableTag.Id)) game.TagIds.Add(unredeemableTag.Id);
+                                        HideGame(game);
+                                        PlayniteApi.Database.Games.Update(game);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -295,11 +303,29 @@ namespace HumbleKeys
                             // A gifted key isn't yours any more: update an entry that already exists, never add one.
                             if (tpkd.is_gifted && alreadyImported == null) continue;
 
+                            // Keys past their redemption deadline follow "Unredeemable key handling" on every import,
+                            // not only when their tags change: Delete keeps them out of the library, Hide hides them.
+                            if (tpkd.is_expired && unredeemableMethod == UnredeemableMethodology.Delete)
+                            {
+                                if (alreadyImported != null && PlayniteApi.Database.Games.Remove(alreadyImported))
+                                {
+                                    removedGames.Add(alreadyImported);
+                                }
+                                continue;
+                            }
+                            var hideExpired = tpkd.is_expired && unredeemableMethod == UnredeemableMethodology.Hide;
+                            if (hideExpired && alreadyImported != null && HideGame(alreadyImported))
+                            {
+                                PlayniteApi.Database.Games.Update(alreadyImported);
+                            }
+
                             if (alreadyImported == null)
                             {
                                 if (!Settings.IgnoreRedeemedKeys || (Settings.IgnoreRedeemedKeys && !IsKeyPresent(tpkd)))
                                 {
-                                    importedGames.Add(ImportNewGame(tpkd, humbleChoiceTag));
+                                    var newGame = ImportNewGame(tpkd, humbleChoiceTag);
+                                    if (hideExpired && HideGame(newGame)) PlayniteApi.Database.Games.Update(newGame);
+                                    importedGames.Add(newGame);
                                 }
                             }
                             else
@@ -331,7 +357,9 @@ namespace HumbleKeys
                                         switch (unredeemableMethod)
                                         {
                                             case UnredeemableMethodology.Tag:
+                                            case UnredeemableMethodology.Hide:
                                             {
+                                                if (unredeemableMethod == UnredeemableMethodology.Hide) HideGame(alreadyImported);
                                                 PlayniteApi.Database.Games.Update(alreadyImported);
                                                 PlayniteApi.Notifications.Add(
                                                     new NotificationMessage("HumbleKeysLibraryUpdate_" + alreadyImported.Id,
@@ -699,6 +727,13 @@ namespace HumbleKeys
         }
         private static bool IsKeyNull(Order.TpkdDict.Tpk t) => t?.redeemed_key_val == null;
         private static bool IsKeyPresent(Order.TpkdDict.Tpk t) => !IsKeyNull(t);
+        /// <summary>Hides a game; returns true if it wasn't hidden yet. Never un-hides, so a game the user hid stays hidden.</summary>
+        private static bool HideGame(Game game)
+        {
+            if (game == null || game.Hidden) return false;
+            game.Hidden = true;
+            return true;
+        }
         private static string GetOrderRedemptionTagState(Order.TpkdDict.Tpk t)
         {
             if (t.is_gifted) return GIFTED_STR;

@@ -28,6 +28,7 @@ namespace HumbleKeys
     {
         Tag,        // 0
         Delete,     // 1
+        Hide,       // 2
     }
 
     public class KeyInfo

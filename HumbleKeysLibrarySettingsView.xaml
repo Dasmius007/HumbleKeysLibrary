@@ -116,6 +116,7 @@
                           Grid.Column="1" ToolTip="{DynamicResource LOCHumbleKeysUnredeemableKeyHandlingTip}">
                     <ComboBoxItem Tag="0" ToolTip="Create only Tags for games that cannot be redeemed">Tag</ComboBoxItem>
                     <ComboBoxItem Tag="1" ToolTip="Delete games that cannot be redeemed">Delete</ComboBoxItem>
+                    <ComboBoxItem Tag="2" ToolTip="Tag and hide games that cannot be redeemed">Hide</ComboBoxItem>
                 </ComboBox>
 			</Grid>
 			<CheckBox Margin="0,10,0,0"
