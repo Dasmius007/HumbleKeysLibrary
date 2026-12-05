@@ -1,4 +1,4 @@
-using Playnite;
+﻿using Playnite;
 using Playnite.SDK;
 using Playnite.SDK.Models;
 using Playnite.SDK.Plugins;
@@ -9,6 +9,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Controls;
 using HumbleKeys.Extensions;
@@ -23,12 +24,14 @@ namespace HumbleKeys
         #region === Constants ================
         private static readonly ILogger logger = LogManager.GetLogger();
         private const string dbImportMessageId = "humblekeyslibImportError";
-        private const string humblePurchaseUrlMask = @"https://www.humblebundle.com/downloads?key={0}";
+        private const string humblePurchaseUrlMask = @"https://www.humblebundle.com/home/library/{0}";
         private const string REDEEMED_STR = "Key: Redeemed";
         private const string UNREDEEMED_STR = "Key: Unredeemed";
         private const string UNREDEEMABLE_STR = "Key: Unredeemable";
-        private static readonly string[] PAST_TAGS = { REDEEMED_STR, UNREDEEMED_STR, UNREDEEMABLE_STR, "Redeemed", "Unredeemed", "Unredeemable"};
+        private const string GIFTED_STR = "Key: Gifted";
+        private static readonly string[] PAST_TAGS = { REDEEMED_STR, UNREDEEMED_STR, UNREDEEMABLE_STR, GIFTED_STR, "Redeemed", "Unredeemed", "Unredeemable"};
         private const string HUMBLE_KEYS_SRC_NAME = "Humble Keys";
+        private static readonly Regex NewGameIdRegex = new Regex("^[0-9a-f-]{36}_[0-9a-f-]{36}$", RegexOptions.Compiled);
         private const string HUMBLE_KEYS_PLATFORM_NAME = "Humble Key: ";
         private const string NINTENDO_SWITCH = "nintendo_switch";
         private const string PC_WINDOWS = "pc_windows";
@@ -79,7 +82,7 @@ namespace HumbleKeys
 
         private void OnSettingsOnPropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            humbleApi.Dispose();
+            humbleApi?.Dispose();
             humbleApi = null;
         }
 
@@ -103,12 +106,8 @@ namespace HumbleKeys
 
             try
             {
-                var orderKeys = HumbleApi.GetLibraryKeys();
-                var orders = ScrapeOrders(orderKeys, args.CancelToken);
-                //var orderDictionary = orders.ToDictionary(order => order.gamekey, order => order);
-                //var selectedTpkds = SelectTpkds(orderDictionary);
-                //logger.Trace("ImportGames: Selected Tpkds Count = " + selectedTpkds.Count());
-                ProcessOrders(orders, orderKeys, ref importedGames, ref removedGames);
+                var orders = HumbleApi.GetLibraryOrders(Settings.ImportChoiceKeys, args.CancelToken);
+                ProcessOrders(orders, ref importedGames, ref removedGames);
             }
             catch (Exception e)
             {
@@ -132,7 +131,7 @@ namespace HumbleKeys
             }
 
             logger.Trace($"ImportGames: Imported {importedGames.Count} games, Removed {removedGames.Count} games");
-            humbleApi.Dispose();
+            humbleApi?.Dispose();
             humbleApi = null;
             return importedGames;
         }
@@ -151,22 +150,23 @@ namespace HumbleKeys
             yield return importProgress;
         }
 
-        private IEnumerable<Order> ScrapeOrders(List<string> orderKeys, CancellationToken cancellationToken = default)
-        {
-            logger.Trace($"ScrapeOrders: Keys Count = {orderKeys.Count}" );
-            return HumbleApi.GetOrders(orderKeys, Settings.ImportChoiceKeys, cancellationToken);
-        }
-
         /// <summary>
         /// Adds all keys from @tpkds
         /// an Order may be a single purchase, a bundle purchase or a monthly subscription
         /// </summary>
         /// <param name="orders"></param>
-        /// <param name="orderKeys"></param>
         /// <param name="importedGames">List of Games added from orders</param>
         /// <param name="removedGames">List of Games removed from orders due to settings</param>
-        private void ProcessOrders(IEnumerable<Order> orders, List<string> orderKeys, ref List<Game> importedGames, ref List<Game> removedGames)
+        private void ProcessOrders(List<Order> orders, ref List<Game> importedGames, ref List<Game> removedGames)
         {
+            // Games this plugin imported from the old Humble API (GameId "{machine_name}_{gamekey}"), by name, oldest first.
+            // The new site shares no id with the old API, so a key with the same name takes over the old entry
+            // (new GameId, current status): play data, tags and edits survive and nothing is imported twice.
+            var legacyByName = PlayniteApi.Database.Games
+                .Where(g => g.PluginId == Id && g.GameId != null && !NewGameIdRegex.IsMatch(g.GameId))
+                .GroupBy(g => NormalizeName(g.Name))
+                .ToDictionary(g => g.Key, g => new Queue<Game>(g.OrderBy(x => x.Added ?? DateTime.MaxValue)));
+            var adoptedNames = new HashSet<string>();
             var redeemedTag = PlayniteApi.Database.Tags.Add(REDEEMED_STR);
             var unredeemedTag = PlayniteApi.Database.Tags.Add(UNREDEEMED_STR);
             var unredeemableTag = PlayniteApi.Database.Tags.Add(UNREDEEMABLE_STR);
@@ -276,6 +276,25 @@ namespace HumbleKeys
                             }
 
                             var alreadyImported = PlayniteApi.Database.Games.FirstOrDefault(game => game.GameId == gameId && game.PluginId == Id);
+                            if (alreadyImported == null) alreadyImported = AdoptByKeyId(tpkd, gameId);
+                            var nameKey = NormalizeName(tpkd.human_name);
+                            if (legacyByName.TryGetValue(nameKey, out var legacyQueue) && legacyQueue.Count > 0)
+                            {
+                                var legacy = legacyQueue.Dequeue();
+                                adoptedNames.Add(nameKey);
+                                if (alreadyImported != null && alreadyImported.Id != legacy.Id)
+                                {
+                                    PlayniteApi.Database.Games.Remove(alreadyImported);
+                                    removedGames.Add(alreadyImported);
+                                    logger.Info($"Merged duplicate '{alreadyImported.Name}' into the entry imported {legacy.Added:yyyy-MM-dd}");
+                                }
+                                legacy.GameId = gameId;
+                                PlayniteApi.Database.Games.Update(legacy);
+                                alreadyImported = legacy;
+                            }
+
+                            // A gifted key isn't yours any more: update an entry that already exists, never add one.
+                            if (tpkd.is_gifted && alreadyImported == null) continue;
 
                             if (alreadyImported == null)
                             {
@@ -370,7 +389,7 @@ namespace HumbleKeys
                     currentOrderIndex++;
                     if (importProgress == null) continue;
                     
-                    importProgress.ProgressValue = ((float)currentOrderIndex / orderKeys.Count) * 100;
+                    importProgress.ProgressValue = ((float)currentOrderIndex / Math.Max(1, orders.Count)) * 100;
                 }
 
                 if (importProgress == null) return;
@@ -672,11 +691,36 @@ namespace HumbleKeys
 
         #region === Helper Methods ============
         private static string GetGameId(Order.TpkdDict.Tpk tpk) => $"{tpk.machine_name}_{tpk.gamekey}";
+
+        /// <summary>
+        /// A key keeps its id when Humble lists it under another product, as when a Choice month's games move from
+        /// its group page to the Purchased tab. The entry imported under the old GameId takes the new one, so the
+        /// game isn't imported twice.
+        /// </summary>
+        private Game AdoptByKeyId(Order.TpkdDict.Tpk tpk, string gameId)
+        {
+            if (!NewGameIdRegex.IsMatch(gameId)) return null;
+            var prefix = tpk.machine_name + "_";
+            var game = PlayniteApi.Database.Games.FirstOrDefault(g =>
+                g.PluginId == Id && g.GameId != null && g.GameId.StartsWith(prefix, StringComparison.Ordinal));
+            if (game == null) return null;
+            logger.Info($"'{game.Name}' moved from {game.GameId} to {gameId}");
+            game.GameId = gameId;
+            PlayniteApi.Database.Games.Update(game);
+            return game;
+        }
         private static Link MakeLink(string gameKey) => new Link("Humble Purchase URL", string.Format(humblePurchaseUrlMask, gameKey) );
+        private static string NormalizeName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return string.Empty;
+            var n = System.Net.WebUtility.HtmlDecode(name).ToLowerInvariant().Replace("&", "and");
+            return Regex.Replace(n, "[^a-z0-9]", "");
+        }
         private static bool IsKeyNull(Order.TpkdDict.Tpk t) => t?.redeemed_key_val == null;
         private static bool IsKeyPresent(Order.TpkdDict.Tpk t) => !IsKeyNull(t);
         private static string GetOrderRedemptionTagState(Order.TpkdDict.Tpk t)
         {
+            if (t.is_gifted) return GIFTED_STR;
             if (t.is_expired) return UNREDEEMABLE_STR;
             return IsKeyPresent(t) ? REDEEMED_STR : UNREDEEMED_STR;
         }
