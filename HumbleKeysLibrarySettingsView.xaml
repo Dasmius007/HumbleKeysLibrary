@@ -118,6 +118,23 @@
                     <ComboBoxItem Tag="1" ToolTip="Delete games that cannot be redeemed">Delete</ComboBoxItem>
                 </ComboBox>
 			</Grid>
+            <Grid Margin="0 10 0 0" Width="Auto">
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="Auto"></ColumnDefinition>
+					<ColumnDefinition Width="Auto"></ColumnDefinition>
+                </Grid.ColumnDefinitions>
+				<TextBlock
+					Name="GiftedKeyHandlingLabel" VerticalAlignment="Center"
+                    Text="Gifted key handling:"
+					ToolTip="{DynamicResource LOCHumbleKeysGiftedKeyHandlingTip}"
+					Grid.Column="0"/>
+                <ComboBox Margin="10 0 0 0" Name="GiftedKeyValues" SelectedValuePath="Tag" SelectedValue="{Binding GiftedKeyHandling, Mode=TwoWay}"
+                          Grid.Column="1" ToolTip="{DynamicResource LOCHumbleKeysGiftedKeyHandlingTip}">
+                    <ComboBoxItem Tag="0" ToolTip="Keep games whose key you gifted, tagged 'Key: Gifted'">Tag</ComboBoxItem>
+                    <ComboBoxItem Tag="1" ToolTip="Tag and hide games whose key you gifted">Hide</ComboBoxItem>
+                    <ComboBoxItem Tag="2" ToolTip="Delete games whose key you gifted">Delete</ComboBoxItem>
+                </ComboBox>
+			</Grid>
 			<CheckBox Margin="0,10,0,0"
 						IsChecked="{Binding CacheEnabled}"
 						Content="Enable Cache"
