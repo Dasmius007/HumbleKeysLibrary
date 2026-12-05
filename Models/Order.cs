@@ -66,6 +66,8 @@ namespace HumbleKeys.Models
                 public bool is_expired;
                 public Newtonsoft.Json.Linq.JToken redeemed_key_val;
                 public bool is_virtual = false;
+                // The key was given away as a gift (new site's giftStatus "gifted").
+                public bool is_gifted;
             }
 
             public List<Tpk> all_tpks;
