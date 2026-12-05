@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using HumbleKeys.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -10,7 +11,8 @@ namespace HumbleKeys.Services
 {
     /// <summary>
     /// Parses Humble's redesigned (Next.js, 2026) library: the replies of the Purchased tab's
-    /// "filterUserLibrary" server action, one content entitlement (game) per result with its keys inline.
+    /// "filterUserLibrary" server action, one content entitlement (game) per result with its keys inline,
+    /// and the pages of Choice months that still have picks left (/home/library/group/&lt;id&gt;).
     /// </summary>
     public static class HumbleLibraryParser
     {
@@ -96,6 +98,118 @@ namespace HumbleKeys.Services
             }
             return orders.Values.ToList();
         }
+
+        /// <summary>
+        /// Choice months that still have picks left are listed as "entitlement-group" results with no keys.
+        /// Their games, picked or not, are only on the month's group page.
+        /// </summary>
+        public static List<JObject> EntitlementGroups(IEnumerable<JObject> results) =>
+            results.Where(r => string.Equals((string)r["itemType"], "entitlement-group", StringComparison.Ordinal)
+                               && !string.IsNullOrEmpty((string)r["id"])).ToList();
+
+        /// <summary>
+        /// Finds the userLibraryItem in a group page. The page is HTML whose data comes in
+        /// self.__next_f.push([1,"..."]) scripts: joined, they form the same row-per-line RSC stream as a server
+        /// action reply. Only JSON is parsed; nothing from the page is run.
+        /// </summary>
+        public static bool TryParseGroupPage(string html, out JObject item)
+        {
+            item = null;
+            if (string.IsNullOrEmpty(html)) return false;
+            var stream = new System.Text.StringBuilder();
+            foreach (Match m in ScriptRegex.Matches(html))
+            {
+                var script = m.Groups[1].Value;
+                var start = script.IndexOf(".push(", StringComparison.Ordinal);
+                var end = script.LastIndexOf(')');
+                if (start < 0 || end <= start) continue;
+                try
+                {
+                    var push = JArray.Parse(script.Substring(start + 6, end - start - 6));
+                    if (push.Count > 1 && (int?)push[0] == 1 && push[1].Type == JTokenType.String) stream.Append((string)push[1]);
+                }
+                catch (JsonException) { }
+            }
+            foreach (var line in stream.ToString().Split('\n'))
+            {
+                var colon = line.IndexOf(':');
+                if (colon < 1 || line.IndexOf("\"userLibraryItem\"", colon, StringComparison.Ordinal) < 0) continue;
+                JToken row;
+                try { row = JToken.Parse(line.Substring(colon + 1)); }
+                catch (JsonException) { continue; }
+                var found = AllTokens(row).OfType<JProperty>()
+                    .FirstOrDefault(pr => pr.Name == "userLibraryItem" && pr.Value is JObject);
+                if (found == null) continue;
+                item = (JObject)found.Value;
+                CleanRscValues(item);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// One Order for a Choice month's group page. Picked games are revealed keys and import like any other.
+        /// Games not picked yet are unrevealed keys marked is_virtual. One that can't be picked any more
+        /// (the month's picks are used up, so Humble marks it not eligible) is marked expired, so
+        /// "Unredeemable key handling" applies to it.
+        /// </summary>
+        public static Order OrderFromGroupPage(JObject item, DateTime nowUtc)
+        {
+            var groupId = (string)item["id"];
+            if (string.IsNullOrEmpty(groupId)) return null;
+            var title = (string)item["title"] ?? string.Empty;
+            var options = new Dictionary<string, JObject>();
+            foreach (var g in (item["entitlements"]?["redemptionGroups"] as JArray ?? new JArray()).OfType<JObject>())
+            {
+                foreach (var o in (g["options"] as JArray ?? new JArray()).OfType<JObject>())
+                {
+                    var id = (string)o["entitlementId"];
+                    if (!string.IsNullOrEmpty(id)) options[id] = o;
+                }
+            }
+
+            var order = new Order
+            {
+                gamekey = groupId,
+                product = new Order.Product { category = SubscriptionCategory, human_name = title, machine_name = groupId },
+                tpkd_dict = new Order.TpkdDict { all_tpks = new List<Order.TpkdDict.Tpk>() },
+                subproducts = new List<Order.SubProduct>(),
+            };
+            foreach (var key in (item["entitlements"]?["keys"] as JArray ?? new JArray()).OfType<JObject>())
+            {
+                var tpk = KeyToTpk(key, groupId, nowUtc);
+                options.TryGetValue((string)key["id"] ?? string.Empty, out var option);
+                var picked = tpk.redeemed_key_val != null || (bool?)option?["redeemed"] == true;
+                if (!picked && !tpk.is_gifted)
+                {
+                    tpk.is_virtual = true;
+                    if (option != null && (bool?)option["eligible"] == false) tpk.is_expired = true;
+                }
+                order.tpkd_dict.all_tpks.Add(tpk);
+            }
+            return order;
+        }
+
+        /// <summary>RSC encodes undefined as "$undefined", dates as "$D...", and strings starting with $ as "$$...".</summary>
+        static void CleanRscValues(JToken token)
+        {
+            foreach (var v in AllTokens(token).OfType<JValue>().Where(v => v.Type == JTokenType.String).ToList())
+            {
+                var s = (string)v.Value;
+                if (s == "$undefined") v.Value = null;
+                else if (s.StartsWith("$D", StringComparison.Ordinal)) v.Value = s.Substring(2);
+                else if (s.StartsWith("$$", StringComparison.Ordinal)) v.Value = s.Substring(1);
+            }
+        }
+
+        static IEnumerable<JToken> AllTokens(JToken token)
+        {
+            yield return token;
+            if (token is JContainer container)
+                foreach (var t in container.Descendants()) yield return t;
+        }
+
+        static readonly Regex ScriptRegex = new Regex(@"<script\b[^>]*>(.*?)</script>", RegexOptions.Singleline | RegexOptions.Compiled);
 
         public const string SubscriptionCategory = "subscriptioncontent";
 

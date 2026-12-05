@@ -26,6 +26,8 @@ namespace HumbleKeys.Services
         private const string loginUrl = @"https://auth.humblebundle.com/self-service/login/browser?return_to=https%3A%2F%2Fwww.humblebundle.com%2Fhome%2Flibrary";
         private const string siteUrl = @"https://www.humblebundle.com";
         private const string libraryUrl = @"https://www.humblebundle.com/home/library";
+        private const string groupUrlPrefix = @"https://www.humblebundle.com/home/library/group/";
+        private static readonly Regex GroupIdRegex = new Regex("^[A-Za-z0-9-]+$", RegexOptions.Compiled);
         private const string sessionStatusUrl = @"https://www.humblebundle.com/api/auth/session-status";
         private const string loginRedirectMarker = "self-service/login/browser";
         // Action id seen 2026-11-28. The id is looked up again in the page's scripts on every import, since a
@@ -92,6 +94,7 @@ namespace HumbleKeys.Services
 
             var now = DateTime.UtcNow;
             var results = new List<JObject>();
+            var groupOrders = new List<Order>();
             using (var http = NewHttpClient())
             {
                 var actionId = FindFilterActionId(http, source);
@@ -109,15 +112,56 @@ namespace HumbleKeys.Services
                     results.AddRange(pageResults);
                     if (page < totalPages) Thread.Sleep(500);
                 }
+
+                if (includeChoiceMonths)
+                {
+                    foreach (var group in HumbleLibraryParser.EntitlementGroups(results))
+                    {
+                        if (cancellationToken.IsCancellationRequested) break;
+                        Thread.Sleep(500);
+                        var order = GetGroupOrder(http, cookieHeader, (string)group["id"], now);
+                        if (order != null) groupOrders.Add(order);
+                    }
+                }
             }
             logger.Info($"Humble library lists {results.Count} items");
 
             var orders = HumbleLibraryParser.OrdersFromLibraryResults(results, now);
+            orders.AddRange(groupOrders);
             if (!includeChoiceMonths)
             {
                 orders = orders.Where(o => o.product.category != HumbleLibraryParser.SubscriptionCategory).ToList();
             }
             return orders;
+        }
+
+        /// <summary>
+        /// A Choice month with picks left: its games, picked or not, from /home/library/group/&lt;id&gt;.
+        /// A page that can't be read is logged and skipped, so the rest of the library still imports.
+        /// </summary>
+        static Order GetGroupOrder(HttpClient http, string cookieHeader, string groupId, DateTime nowUtc)
+        {
+            if (string.IsNullOrEmpty(groupId) || !GroupIdRegex.IsMatch(groupId)) return null;
+            try
+            {
+                using (var request = new HttpRequestMessage(HttpMethod.Get, groupUrlPrefix + groupId))
+                {
+                    request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                    request.Headers.TryAddWithoutValidation("Accept", "text/html");
+                    using (var response = http.SendAsync(request).GetAwaiter().GetResult())
+                    {
+                        var html = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        if (response.IsSuccessStatusCode && HumbleLibraryParser.TryParseGroupPage(html, out var item))
+                        {
+                            return HumbleLibraryParser.OrderFromGroupPage(item, nowUtc);
+                        }
+                        logger.Warn($"Humble Choice month {groupId} could not be read (HTTP {(int)response.StatusCode}); skipped. Response saved to {debugPath}");
+                        WriteDebug($"group-{groupId}.txt", RedactKeys(html));
+                    }
+                }
+            }
+            catch (Exception e) { logger.Warn(e, $"Humble Choice month {groupId} could not be read; skipped"); }
+            return null;
         }
 
         static HttpClient NewHttpClient()
@@ -192,8 +236,11 @@ namespace HumbleKeys.Services
             }
         }
 
+        // Plain JSON ("keyFormatted":"...") and JSON inside a page's script strings (\"keyFormatted\":\"...\").
         static string RedactKeys(string s) =>
-            s == null ? string.Empty : Regex.Replace(s, @"""keyFormatted"":""(?:[^""\\]|\\.)*""", @"""keyFormatted"":""<redacted>""");
+            s == null ? string.Empty : Regex.Replace(
+                Regex.Replace(s, @"""keyFormatted"":""(?:[^""\\]|\\.)*""", @"""keyFormatted"":""<redacted>"""),
+                @"\\""keyFormatted\\"":\\""[^""\\]*\\""", @"\""keyFormatted\"":\""<redacted>\""");
 
         static void WriteDebug(string name, string content)
         {

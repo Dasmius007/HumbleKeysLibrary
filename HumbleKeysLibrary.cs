@@ -276,6 +276,7 @@ namespace HumbleKeys
                             }
 
                             var alreadyImported = PlayniteApi.Database.Games.FirstOrDefault(game => game.GameId == gameId && game.PluginId == Id);
+                            if (alreadyImported == null) alreadyImported = AdoptByKeyId(tpkd, gameId);
                             var nameKey = NormalizeName(tpkd.human_name);
                             if (legacyByName.TryGetValue(nameKey, out var legacyQueue) && legacyQueue.Count > 0)
                             {
@@ -690,6 +691,24 @@ namespace HumbleKeys
 
         #region === Helper Methods ============
         private static string GetGameId(Order.TpkdDict.Tpk tpk) => $"{tpk.machine_name}_{tpk.gamekey}";
+
+        /// <summary>
+        /// A key keeps its id when Humble lists it under another product, as when a Choice month's games move from
+        /// its group page to the Purchased tab. The entry imported under the old GameId takes the new one, so the
+        /// game isn't imported twice.
+        /// </summary>
+        private Game AdoptByKeyId(Order.TpkdDict.Tpk tpk, string gameId)
+        {
+            if (!NewGameIdRegex.IsMatch(gameId)) return null;
+            var prefix = tpk.machine_name + "_";
+            var game = PlayniteApi.Database.Games.FirstOrDefault(g =>
+                g.PluginId == Id && g.GameId != null && g.GameId.StartsWith(prefix, StringComparison.Ordinal));
+            if (game == null) return null;
+            logger.Info($"'{game.Name}' moved from {game.GameId} to {gameId}");
+            game.GameId = gameId;
+            PlayniteApi.Database.Games.Update(game);
+            return game;
+        }
         private static Link MakeLink(string gameKey) => new Link("Humble Purchase URL", string.Format(humblePurchaseUrlMask, gameKey) );
         private static string NormalizeName(string name)
         {
